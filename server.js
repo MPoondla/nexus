@@ -8,7 +8,28 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(here, "public")));
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, name: "Nexus", capabilities: ["chat", "research-planning", "writing-coding-assistance"] }));
+app.get("/api/health", (_req, res) => res.json({ ok: true, name: "Nexus", capabilities: ["chat", "github-repositories", "research-planning", "writing-coding-assistance"] }));
+
+app.post("/api/github/repositories", async (req, res) => {
+  try {
+    if (!process.env.GITHUB_TOKEN) return res.status(503).json({ error: "GitHub integration is not configured. Add GITHUB_TOKEN to the server .env file." });
+    if (!process.env.NEXUS_ADMIN_TOKEN || req.get("x-nexus-admin-token") !== process.env.NEXUS_ADMIN_TOKEN) return res.status(401).json({ error: "Repository creation requires your local Nexus admin token." });
+    const name = String(req.body?.name ?? "").trim();
+    const description = String(req.body?.description ?? "").trim().slice(0, 350);
+    const isPrivate = req.body?.private !== false;
+    if (!/^[A-Za-z0-9._-]{1,100}$/.test(name) || name === "." || name === "..") return res.status(400).json({ error: "Use 1–100 letters, numbers, dots, hyphens, or underscores for the repository name." });
+    const gh = await fetch("https://api.github.com/user/repos", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${process.env.GITHUB_TOKEN}`, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json" },
+      body: JSON.stringify({ name, description, private: isPrivate, auto_init: true })
+    });
+    const data = await gh.json();
+    if (!gh.ok) return res.status(gh.status).json({ error: data?.message || "GitHub could not create the repository." });
+    res.status(201).json({ name: data.name, full_name: data.full_name, html_url: data.html_url, clone_url: data.clone_url, private: data.private, default_branch: data.default_branch });
+  } catch {
+    res.status(500).json({ error: "Nexus could not reach GitHub. Check the server logs and try again." });
+  }
+});
 
 app.post("/api/chat", async (req, res) => {
   try {
@@ -28,7 +49,7 @@ app.post("/api/chat", async (req, res) => {
     if (!response.ok) return res.status(response.status).json({ error: data?.error?.message || "The AI provider returned an error." });
     const answer = (data.output || []).flatMap(item => item.content || []).filter(part => part.type === "output_text").map(part => part.text).join("\n").trim();
     res.json({ answer: answer || "I couldn't produce a text response. Please try again." });
-  } catch (error) {
+  } catch {
     res.status(500).json({ error: "Nexus couldn't reach the AI service. Check the server logs and try again." });
   }
 });
